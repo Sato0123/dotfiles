@@ -56,6 +56,34 @@ Requirements
 - fzf
 - ffmpeg
 
+### gh.zsh
+  GitHub CLI まわり。`bin/` を PATH に足し、`gh-union` の補完を登録する
+
+Requirements
+- gh（`gh auth login` 済み）
+- git
+
+## bin/
+
+`zsh/gh.zsh` が PATH に足すので、`install.sh zsh` のあとはどこからでも呼べます。
+
+### gh-union
+  複数の Pull Request を 1 本の「合成 PR」にまとめ、マージしたら元の PR を閉じる。
+  GitHub の `Closes #N` は issue しか閉じないので、元の PR を閉じる仕事をこのコマンドが持つ
+
+```sh
+gh-union create --dry-run 91 94 95   # 競合なくまとめられるかだけ見る
+gh-union create 91 94 95             # union/91-94-95 を push して合成 PR を出す
+gh-union merge 96 --squash           # 合成 PR をマージし、#91 #94 #95 を閉じる
+gh-union close 96                    # Web でマージしたときは、あとからこれで閉じる
+```
+
+- 指定した順に base（既定はリポジトリの既定ブランチ）へマージする。積み重ねた PR なら早送りで済み、コミットはそのまま残る
+- 元の PR が閉じる issue（`Closes #N`）は合成 PR の本文に引き継ぐので、マージで issue も閉じる
+- どの PR をまとめたかは合成 PR の本文に `<!-- gh-union: 91 94 95 -->` として残し、`merge` / `close` はそれを読む（手元に状態を持たない）
+- マージ作業は一時的な `git worktree` の中で行うので、今のチェックアウトや未コミットの変更には触らない
+- オプションは `gh-union help`
+
 ## vim/
 
 `vim/*.vim` を `~/.vimrc` から読み込みます。

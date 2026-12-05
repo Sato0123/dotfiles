@@ -1,0 +1,262 @@
+#!/usr/bin/env bash
+# gh-union: GitHub の Pull Request を 1 本にまとめる（合成する）。
+#
+#   gh-union create [options] PR...   PR のブランチを順にマージした「合成 PR」を作る
+#   gh-union merge  UNION_PR [gh pr merge のオプション...]
+#                                     合成 PR をマージし、まとめた元の PR を閉じる
+#   gh-union close  UNION_PR          合成 PR がマージ済みなら、まとめた元の PR を閉じる
+#
+# GitHub の `Closes #N` は issue しか閉じないので、元の PR を閉じる仕事をこのコマンドが持つ。
+# どの PR をまとめたかは合成 PR の本文に `<!-- gh-union: 91 94 95 -->` の形で書き込み、
+# merge / close はそれを読んで閉じる（ローカルに状態を持たない）。
+#
+# 必要なもの: git / gh（ログイン済み）。カレントディレクトリが対象リポジトリの中であること。
+
+set -euo pipefail
+
+PROG=gh-union
+MARKER_PREFIX='<!-- gh-union:'
+
+usage() {
+  cat <<USAGE
+使い方:
+  $PROG create [options] PR...
+      指定した PR のブランチを、指定した順に base へマージした合成ブランチを作り、
+      合成 PR を出す。元の PR が閉じる issue は合成 PR の本文に Closes で引き継ぐ。
+      積み重ねた PR（#91 の上に #94 …）なら早送りで済み、コミットはそのまま残る。
+
+      -b, --base BRANCH     マージ先（既定: リポジトリの既定ブランチ）
+      -B, --branch NAME     合成ブランチ名（既定: union/<PR番号を - でつないだもの>）
+      -t, --title TITLE     合成 PR のタイトル（既定: 元の PR のタイトルを / でつないだもの）
+      -d, --draft           draft で出す
+      -n, --dry-run         手元でマージできるかだけ確かめる（push も PR 作成もしない）
+
+  $PROG merge UNION_PR [--merge|--squash|--rebase] [--delete-branch] [...]
+      合成 PR を gh pr merge でマージし、マージできたら元の PR を閉じる。
+      UNION_PR 以降の引数はそのまま gh pr merge に渡す（方法を省くと gh が尋ねる）。
+      auto-merge の予約だけになった場合は、マージ後に close を実行すること。
+
+  $PROG close [-D] UNION_PR
+      合成 PR がマージ済みなら、本文に記録した元の PR のうち開いているものを閉じる。
+      -D, --delete-branch   閉じた PR のブランチも消す
+
+  $PROG help
+USAGE
+}
+
+die() {
+  echo "$PROG: $*" >&2
+  exit 1
+}
+
+info() {
+  echo "$PROG: $*" >&2
+}
+
+require_repo() {
+  git rev-parse --is-inside-work-tree >/dev/null 2>&1 || die "git リポジトリの中で実行してください"
+  command -v gh >/dev/null 2>&1 || die "gh が見つかりません"
+}
+
+is_number() {
+  [[ $1 =~ ^[0-9]+$ ]]
+}
+
+# 合成 PR の本文から、まとめた PR の番号を取り出す
+source_prs_of() {
+  local body=$1
+  local line
+  line=$(grep -F -- "$MARKER_PREFIX" <<<"$body" | head -n1 || true)
+  [[ -n $line ]] || return 1
+  line=${line#*"$MARKER_PREFIX"}
+  line=${line%%-->*}
+  echo "$line" | xargs
+}
+
+UNION_TMP=''
+UNION_WORKTREE=''
+cleanup_worktree() {
+  [[ -n $UNION_WORKTREE ]] && git worktree remove --force "$UNION_WORKTREE" >/dev/null 2>&1
+  [[ -n $UNION_TMP ]] && rm -rf "$UNION_TMP"
+  return 0
+}
+
+cmd_create() {
+  local base='' branch='' title='' draft=0 dry_run=0
+  local prs=()
+  while (($# > 0)); do
+    case $1 in
+    -b | --base) base=${2:?--base に値がありません}; shift 2 ;;
+    -B | --branch) branch=${2:?--branch に値がありません}; shift 2 ;;
+    -t | --title) title=${2:?--title に値がありません}; shift 2 ;;
+    -d | --draft) draft=1; shift ;;
+    -n | --dry-run) dry_run=1; shift ;;
+    -h | --help) usage; exit 0 ;;
+    -*) die "知らないオプションです: $1" ;;
+    *)
+      local n=${1#\#}
+      is_number "$n" || die "PR 番号ではありません: $1"
+      prs+=("$n")
+      shift
+      ;;
+    esac
+  done
+  ((${#prs[@]} >= 2)) || die "まとめる PR を 2 つ以上指定してください"
+
+  require_repo
+  [[ -n $base ]] || base=$(gh repo view --json defaultBranchRef --jq .defaultBranchRef.name)
+  [[ -n $branch ]] || branch="union/$(IFS=-; echo "${prs[*]}")"
+
+  # 元の PR の情報を集める（開いていない PR は混ぜない）
+  local titles=() issues=() pr state pr_title pr_issues
+  for pr in "${prs[@]}"; do
+    state=$(gh pr view "$pr" --json state --jq .state) || die "#$pr を読めません"
+    [[ $state == OPEN ]] || die "#$pr は $state です（開いている PR だけをまとめられます）"
+    pr_title=$(gh pr view "$pr" --json title --jq .title)
+    titles+=("$pr_title")
+    pr_issues=$(gh pr view "$pr" --json closingIssuesReferences --jq '.closingIssuesReferences[].number')
+    for i in $pr_issues; do
+      [[ " ${issues[*]-} " == *" $i "* ]] || issues+=("$i")
+    done
+  done
+
+  if git ls-remote --exit-code --heads origin "$branch" >/dev/null 2>&1; then
+    die "origin にブランチ $branch が既にあります（-B で別の名前を指定してください）"
+  fi
+
+  # 作業中のチェックアウトを崩さないよう、一時的な worktree の中でマージする
+  # trap はスクリプトの終わりに走るので、関数のローカル変数ではなくグローバルに置く
+  UNION_TMP=$(mktemp -d "${TMPDIR:-/tmp}/gh-union.XXXXXX")
+  UNION_WORKTREE="$UNION_TMP/wt"
+  trap cleanup_worktree EXIT
+  local worktree=$UNION_WORKTREE
+
+  info "origin/$base を取得しています"
+  git fetch --quiet origin "$base"
+  git worktree add --quiet --detach "$worktree" FETCH_HEAD
+
+  local idx=0
+  for pr in "${prs[@]}"; do
+    info "#$pr をマージしています: ${titles[$idx]}"
+    # refs/pull/N/head ならフォークからの PR でも取れる
+    git -C "$worktree" fetch --quiet origin "refs/pull/$pr/head"
+    if ! git -C "$worktree" merge --quiet --no-edit -m "Merge #$pr: ${titles[$idx]}" FETCH_HEAD; then
+      git -C "$worktree" merge --abort >/dev/null 2>&1 || true
+      die "#$pr をマージできませんでした（競合）。順番を変えるか、元の PR 同士の競合を先に解消してください"
+    fi
+    idx=$((idx + 1))
+  done
+
+  local commits
+  commits=$(git -C "$worktree" rev-list --count "origin/$base..HEAD" 2>/dev/null || echo '?')
+
+  if ((dry_run)); then
+    info "dry-run: ${prs[*]/#/#} は $base へ競合なくまとめられます（$commits コミット）。push も PR 作成もしていません"
+    return 0
+  fi
+
+  if [[ -z $title ]]; then
+    local t
+    for t in "${titles[@]}"; do
+      title=${title:+$title / }$t
+    done
+  fi
+
+  local body
+  body=$(
+    echo "## まとめた Pull Request"
+    echo
+    idx=0
+    for pr in "${prs[@]}"; do
+      echo "- #$pr ${titles[$idx]}"
+      idx=$((idx + 1))
+    done
+    echo
+    echo "この PR は \`$PROG\` で作った合成 PR です。\`$PROG merge <この PR の番号>\` でマージすると、上の PR は自動で閉じます（Web でマージした場合は \`$PROG close <この PR の番号>\`）。"
+    if ((${#issues[@]} > 0)); then
+      echo
+      echo "## 関連Issue"
+      echo
+      for i in "${issues[@]}"; do echo "Closes #$i"; done
+    fi
+    echo
+    echo "$MARKER_PREFIX ${prs[*]} -->"
+  )
+
+  info "$branch を push しています"
+  git -C "$worktree" push --quiet origin "HEAD:refs/heads/$branch"
+
+  local create_args=(--base "$base" --head "$branch" --title "$title" --body "$body")
+  ((draft)) && create_args+=(--draft)
+  gh pr create "${create_args[@]}"
+}
+
+close_sources() {
+  local union=$1 delete_branch=$2
+  local state body sources
+  state=$(gh pr view "$union" --json state --jq .state)
+  [[ $state == MERGED ]] || die "#$union はまだマージされていません（$state）"
+  body=$(gh pr view "$union" --json body --jq .body)
+  sources=$(source_prs_of "$body") || die "#$union は $PROG で作った PR ではありません（本文に記録がありません）"
+
+  local pr pr_state close_args
+  for pr in $sources; do
+    pr_state=$(gh pr view "$pr" --json state --jq .state)
+    if [[ $pr_state != OPEN ]]; then
+      info "#$pr は $pr_state なのでそのままにします"
+      continue
+    fi
+    close_args=(--comment "#$union にまとめてマージしました（$PROG）")
+    ((delete_branch)) && close_args+=(--delete-branch)
+    gh pr close "$pr" "${close_args[@]}"
+  done
+}
+
+cmd_merge() {
+  (($# >= 1)) || die "合成 PR の番号を指定してください"
+  local union=${1#\#}
+  shift
+  is_number "$union" || die "PR 番号ではありません: $union"
+  require_repo
+  local sources
+  sources=$(source_prs_of "$(gh pr view "$union" --json body --jq .body)") ||
+    die "#$union は $PROG で作った PR ではありません（本文に記録がありません）"
+  info "#$union をマージします（まとめた PR: $sources）"
+  gh pr merge "$union" "$@"
+
+  if [[ $(gh pr view "$union" --json state --jq .state) == MERGED ]]; then
+    close_sources "$union" 0
+  else
+    info "#$union はまだマージされていません（auto-merge の予約など）。マージされたら '$PROG close $union' を実行してください"
+  fi
+}
+
+cmd_close() {
+  local delete_branch=0 union=''
+  while (($# > 0)); do
+    case $1 in
+    -D | --delete-branch) delete_branch=1; shift ;;
+    -h | --help) usage; exit 0 ;;
+    -*) die "知らないオプションです: $1" ;;
+    *) union=${1#\#}; shift ;;
+    esac
+  done
+  [[ -n $union ]] || die "合成 PR の番号を指定してください"
+  is_number "$union" || die "PR 番号ではありません: $union"
+  require_repo
+  close_sources "$union" "$delete_branch"
+}
+
+main() {
+  local sub=${1:-help}
+  (($# > 0)) && shift
+  case $sub in
+  create) cmd_create "$@" ;;
+  merge) cmd_merge "$@" ;;
+  close) cmd_close "$@" ;;
+  help | -h | --help) usage ;;
+  *) die "知らないサブコマンドです: $sub（$PROG help を参照）" ;;
+  esac
+}
+
+main "$@"
