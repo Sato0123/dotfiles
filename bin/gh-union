@@ -1,14 +1,13 @@
 #!/usr/bin/env bash
 # gh-union: GitHub の Pull Request を 1 本にまとめる（合成する）。
 #
-#   gh-union create [options] PR...   PR のブランチを順にマージした「合成 PR」を作る
-#   gh-union merge  UNION_PR [gh pr merge のオプション...]
-#                                     合成 PR をマージし、まとめた元の PR を閉じる
-#   gh-union close  UNION_PR          合成 PR がマージ済みなら、まとめた元の PR を閉じる
+#   gh-union union [options] PR...   PR のブランチを順にマージした「合成 PR」を作り、元の PR を全部閉じる
+#   gh-union parge [options] UNION_PR
+#                                    union の逆。元の PR を開き直し、合成 PR を閉じる
 #
-# GitHub の `Closes #N` は issue しか閉じないので、元の PR を閉じる仕事をこのコマンドが持つ。
 # どの PR をまとめたかは合成 PR の本文に `<!-- gh-union: 91 94 95 -->` の形で書き込み、
-# merge / close はそれを読んで閉じる（ローカルに状態を持たない）。
+# parge はそれを読んで開き直す（ローカルに状態を持たない）。
+# 元の PR のブランチは消さない（消すと GitHub が PR を開き直せなくなり、parge できなくなるため）。
 #
 # 必要なもの: git / gh（ログイン済み）。カレントディレクトリが対象リポジトリの中であること。
 
@@ -20,25 +19,23 @@ MARKER_PREFIX='<!-- gh-union:'
 usage() {
   cat <<USAGE
 使い方:
-  $PROG create [options] PR...
-      指定した PR のブランチを、指定した順に base へマージした合成ブランチを作り、
-      合成 PR を出す。元の PR が閉じる issue は合成 PR の本文に Closes で引き継ぐ。
-      積み重ねた PR（#91 の上に #94 …）なら早送りで済み、コミットはそのまま残る。
+  $PROG union [options] PR...
+      指定した PR のブランチを、指定した順に base へマージした合成ブランチを作って
+      合成 PR を出し、元の PR を全部閉じる（ブランチは残す）。
+      元の PR が閉じる issue は合成 PR の本文に Closes で引き継ぐ。
+      合成 PR のマージは普通に gh pr merge / Web で行えばよい。
 
       -b, --base BRANCH     マージ先（既定: リポジトリの既定ブランチ）
       -B, --branch NAME     合成ブランチ名（既定: union/<PR番号を - でつないだもの>）
       -t, --title TITLE     合成 PR のタイトル（既定: 元の PR のタイトルを / でつないだもの）
       -d, --draft           draft で出す
-      -n, --dry-run         手元でマージできるかだけ確かめる（push も PR 作成もしない）
+      -n, --dry-run         手元でマージできるかだけ確かめる（push も PR 作成も close もしない）
 
-  $PROG merge UNION_PR [--merge|--squash|--rebase] [--delete-branch] [...]
-      合成 PR を gh pr merge でマージし、マージできたら元の PR を閉じる。
-      UNION_PR 以降の引数はそのまま gh pr merge に渡す（方法を省くと gh が尋ねる）。
-      auto-merge の予約だけになった場合は、マージ後に close を実行すること。
+  $PROG parge [options] UNION_PR
+      union の逆操作。合成 PR に記録した元の PR を開き直し、合成 PR を閉じて
+      合成ブランチを消す。合成 PR がマージ済みなら何もしない（戻せないため）。
 
-  $PROG close [-D] UNION_PR
-      合成 PR がマージ済みなら、本文に記録した元の PR のうち開いているものを閉じる。
-      -D, --delete-branch   閉じた PR のブランチも消す
+      -k, --keep-branch     合成ブランチを消さずに残す
 
   $PROG help
 USAGE
@@ -81,7 +78,7 @@ cleanup_worktree() {
   return 0
 }
 
-cmd_create() {
+cmd_union() {
   local base='' branch='' title='' draft=0 dry_run=0
   local prs=()
   while (($# > 0)); do
@@ -151,7 +148,7 @@ cmd_create() {
   commits=$(git -C "$worktree" rev-list --count "origin/$base..HEAD" 2>/dev/null || echo '?')
 
   if ((dry_run)); then
-    info "dry-run: ${prs[*]/#/#} は $base へ競合なくまとめられます（$commits コミット）。push も PR 作成もしていません"
+    info "dry-run: ${prs[*]/#/#} は $base へ競合なくまとめられます（$commits コミット）。push も PR 作成も close もしていません"
     return 0
   fi
 
@@ -172,7 +169,7 @@ cmd_create() {
       idx=$((idx + 1))
     done
     echo
-    echo "この PR は \`$PROG\` で作った合成 PR です。\`$PROG merge <この PR の番号>\` でマージすると、上の PR は自動で閉じます（Web でマージした場合は \`$PROG close <この PR の番号>\`）。"
+    echo "この PR は \`$PROG union\` で作った合成 PR です。上の PR はまとめた時点で閉じてあります（ブランチは残してあります）。元に戻すには \`$PROG parge <この PR の番号>\`。"
     if ((${#issues[@]} > 0)); then
       echo
       echo "## 関連Issue"
@@ -188,54 +185,28 @@ cmd_create() {
 
   local create_args=(--base "$base" --head "$branch" --title "$title" --body "$body")
   ((draft)) && create_args+=(--draft)
-  gh pr create "${create_args[@]}"
-}
+  local url union
+  url=$(gh pr create "${create_args[@]}")
+  echo "$url"
+  union=${url##*/}
+  is_number "$union" || die "合成 PR の番号を読み取れませんでした: $url（元の PR は閉じていません）"
 
-close_sources() {
-  local union=$1 delete_branch=$2
-  local state body sources
-  state=$(gh pr view "$union" --json state --jq .state)
-  [[ $state == MERGED ]] || die "#$union はまだマージされていません（$state）"
-  body=$(gh pr view "$union" --json body --jq .body)
-  sources=$(source_prs_of "$body") || die "#$union は $PROG で作った PR ではありません（本文に記録がありません）"
-
-  local pr pr_state close_args
-  for pr in $sources; do
-    pr_state=$(gh pr view "$pr" --json state --jq .state)
-    if [[ $pr_state != OPEN ]]; then
-      info "#$pr は $pr_state なのでそのままにします"
-      continue
+  local failed=()
+  for pr in "${prs[@]}"; do
+    if gh pr close "$pr" --comment "#$union にまとめました（$PROG union）。戻すには \`$PROG parge $union\`" >/dev/null; then
+      info "#$pr を閉じました"
+    else
+      failed+=("$pr")
     fi
-    close_args=(--comment "#$union にまとめてマージしました（$PROG）")
-    ((delete_branch)) && close_args+=(--delete-branch)
-    gh pr close "$pr" "${close_args[@]}"
   done
+  ((${#failed[@]} == 0)) || die "閉じられなかった PR があります: ${failed[*]/#/#}"
 }
 
-cmd_merge() {
-  (($# >= 1)) || die "合成 PR の番号を指定してください"
-  local union=${1#\#}
-  shift
-  is_number "$union" || die "PR 番号ではありません: $union"
-  require_repo
-  local sources
-  sources=$(source_prs_of "$(gh pr view "$union" --json body --jq .body)") ||
-    die "#$union は $PROG で作った PR ではありません（本文に記録がありません）"
-  info "#$union をマージします（まとめた PR: $sources）"
-  gh pr merge "$union" "$@"
-
-  if [[ $(gh pr view "$union" --json state --jq .state) == MERGED ]]; then
-    close_sources "$union" 0
-  else
-    info "#$union はまだマージされていません（auto-merge の予約など）。マージされたら '$PROG close $union' を実行してください"
-  fi
-}
-
-cmd_close() {
-  local delete_branch=0 union=''
+cmd_parge() {
+  local keep_branch=0 union=''
   while (($# > 0)); do
     case $1 in
-    -D | --delete-branch) delete_branch=1; shift ;;
+    -k | --keep-branch) keep_branch=1; shift ;;
     -h | --help) usage; exit 0 ;;
     -*) die "知らないオプションです: $1" ;;
     *) union=${1#\#}; shift ;;
@@ -244,16 +215,46 @@ cmd_close() {
   [[ -n $union ]] || die "合成 PR の番号を指定してください"
   is_number "$union" || die "PR 番号ではありません: $union"
   require_repo
-  close_sources "$union" "$delete_branch"
+
+  local state body sources
+  state=$(gh pr view "$union" --json state --jq .state) || die "#$union を読めません"
+  [[ $state != MERGED ]] || die "#$union はマージ済みなので戻せません"
+  body=$(gh pr view "$union" --json body --jq .body)
+  sources=$(source_prs_of "$body") || die "#$union は $PROG で作った PR ではありません（本文に記録がありません）"
+
+  # 先に元の PR を開き直す（合成 PR を先に閉じて開き直しに失敗すると、どちらも閉じた状態になるため）
+  local pr pr_state failed=()
+  for pr in $sources; do
+    pr_state=$(gh pr view "$pr" --json state --jq .state)
+    case $pr_state in
+    OPEN) info "#$pr は既に開いています" ;;
+    MERGED) info "#$pr はマージ済みなのでそのままにします" ;;
+    *)
+      if gh pr reopen "$pr" --comment "#$union を解いて開き直しました（$PROG parge）" >/dev/null; then
+        info "#$pr を開き直しました"
+      else
+        failed+=("$pr")
+      fi
+      ;;
+    esac
+  done
+  ((${#failed[@]} == 0)) || die "開き直せなかった PR があります: ${failed[*]/#/#}（ブランチが消えていないか確認してください）。#$union は閉じずに残します"
+
+  if [[ $state == OPEN ]]; then
+    local close_args=(--comment "元の PR（#${sources// / #}）に戻しました（$PROG parge）")
+    ((keep_branch)) || close_args+=(--delete-branch)
+    gh pr close "$union" "${close_args[@]}"
+  else
+    info "#$union は既に閉じています"
+  fi
 }
 
 main() {
   local sub=${1:-help}
   (($# > 0)) && shift
   case $sub in
-  create) cmd_create "$@" ;;
-  merge) cmd_merge "$@" ;;
-  close) cmd_close "$@" ;;
+  union) cmd_union "$@" ;;
+  parge) cmd_parge "$@" ;;
   help | -h | --help) usage ;;
   *) die "知らないサブコマンドです: $sub（$PROG help を参照）" ;;
   esac
