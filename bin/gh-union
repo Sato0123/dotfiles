@@ -27,7 +27,7 @@ usage() {
 
       -b, --base BRANCH     マージ先（既定: リポジトリの既定ブランチ）
       -B, --branch NAME     合成ブランチ名（既定: union/<PR番号を - でつないだもの>）
-      -t, --title TITLE     合成 PR のタイトル（既定: 元の PR のタイトルを / でつないだもの）
+      -t, --title TITLE     合成 PR のタイトル（既定: すべてのPRs #91 #94 ...）
       -d, --draft           draft で出す
       -n, --dry-run         手元でマージできるかだけ確かめる（push も PR 作成も close もしない）
 
@@ -152,12 +152,8 @@ cmd_union() {
     return 0
   fi
 
-  if [[ -z $title ]]; then
-    local t
-    for t in "${titles[@]}"; do
-      title=${title:+$title / }$t
-    done
-  fi
+  # 既定のタイトルは PR 番号を並べるだけ（元のタイトルをつなぐと長く読みにくいため）
+  [[ -n $title ]] || title="すべてのPRs ${prs[*]/#/#}"
 
   local body
   body=$(
