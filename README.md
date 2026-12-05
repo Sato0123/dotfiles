@@ -75,12 +75,16 @@ Requirements
 gh-union union --dry-run 91 94 95   # 何をするかだけ表示する
 gh-union union 91 94 95             # union/91-94-95 と union PR「すべてのPRs #91 #94 #95」を作り、3 本の向き先を付け替える
 gh-union union -t "#93 まとめ" 91 94  # タイトルを指定する
+gh-union sync 96                    # 元の PR の今の中身を union ブランチへ取り込む（元の PR を直したら呼ぶ）
+gh-union status 96                  # sync していない PR があれば警告する（union PR をマージする前に）
 gh-union parge 96                   # 元に戻す（向き先を戻し、union PR を閉じて union ブランチを消す）
 ```
 
 - union ブランチは base の上に空コミットを 1 つ置いて作る（GitHub は差分の無い PR を作れないため）。今のチェックアウトには触らない
 - 元の向き先は union PR の本文に `<!-- gh-union: main 91:main 94:main -->` として残し、`parge` はそれを読んで戻す（手元に状態を持たない）
 - 向き先が base 以外の PR（積み重ねた PR）は付け替えない。土台の PR が union にマージされると GitHub が付け替える
+- `sync` は元の PR の今のブランチを union ブランチへマージして push する（一時的な worktree の中で行う。競合したら何も push しない）。取り込んだ元の PR は GitHub がマージ済みとして閉じるが、閉じた後の push も次の `sync` で取り込む。`-u` で base の最新も取り込む
+- `sync` は自動では走らない。`status` が「元の PR の今の中身が union ブランチに入っているか」を見て、入っていなければ警告して終了コード 1 を返す
 - 元の PR が閉じる issue（`Closes #N`）は union PR の本文に引き継ぐ
 - `parge` は union へマージ済みの PR があると止まる（union ブランチを消すとその変更が base に届かないため。`-f` で続行）
 - オプションは `gh-union help`
