@@ -68,20 +68,21 @@ Requirements
 `zsh/gh.zsh` が PATH に足すので、`install.sh zsh` のあとはどこからでも呼べます。
 
 ### gh-union
-  複数の Pull Request を 1 本の「合成 PR」にまとめ、マージしたら元の PR を閉じる。
-  GitHub の `Closes #N` は issue しか閉じないので、元の PR を閉じる仕事をこのコマンドが持つ
+  複数の Pull Request を epic ブランチ / epic PR の下にまとめる。
+  元の PR は閉じずに向き先（base）を epic ブランチへ付け替えるので、各 PR を epic へマージしていき、最後に epic PR を base へマージする
 
 ```sh
-gh-union create --dry-run 91 94 95   # 競合なくまとめられるかだけ見る
-gh-union create 91 94 95             # union/91-94-95 を push して合成 PR を出す
-gh-union merge 96 --squash           # 合成 PR をマージし、#91 #94 #95 を閉じる
-gh-union close 96                    # Web でマージしたときは、あとからこれで閉じる
+gh-union union --dry-run 91 94 95   # 何をするかだけ表示する
+gh-union union 91 94 95             # epic/91-94-95 と epic PR「すべてのPRs #91 #94 #95」を作り、3 本の向き先を付け替える
+gh-union union -t "#93 まとめ" 91 94  # タイトルを指定する
+gh-union parge 96                   # 元に戻す（向き先を戻し、epic PR を閉じて epic ブランチを消す）
 ```
 
-- 指定した順に base（既定はリポジトリの既定ブランチ）へマージする。積み重ねた PR なら早送りで済み、コミットはそのまま残る
-- 元の PR が閉じる issue（`Closes #N`）は合成 PR の本文に引き継ぐので、マージで issue も閉じる
-- どの PR をまとめたかは合成 PR の本文に `<!-- gh-union: 91 94 95 -->` として残し、`merge` / `close` はそれを読む（手元に状態を持たない）
-- マージ作業は一時的な `git worktree` の中で行うので、今のチェックアウトや未コミットの変更には触らない
+- epic ブランチは base の上に空コミットを 1 つ置いて作る（GitHub は差分の無い PR を作れないため）。今のチェックアウトには触らない
+- 元の向き先は epic PR の本文に `<!-- gh-union: main 91:main 94:main -->` として残し、`parge` はそれを読んで戻す（手元に状態を持たない）
+- 向き先が base 以外の PR（積み重ねた PR）は付け替えない。土台の PR が epic にマージされると GitHub が付け替える
+- 元の PR が閉じる issue（`Closes #N`）は epic PR の本文に引き継ぐ
+- `parge` は epic へマージ済みの PR があると止まる（epic ブランチを消すとその変更が base に届かないため。`-f` で続行）
 - オプションは `gh-union help`
 
 ## vim/
