@@ -8,7 +8,7 @@ path=("${${(%):-%x}:A:h:h}/bin" $path)
 # gh-union のサブコマンド補完（compinit 済みのときだけ）
 _gh_union() {
   _arguments \
-    '1:subcommand:((union\:"epic ブランチ・epic PR を作り PR の向き先を付け替える" parge\:"PR の向き先を戻して epic PR を閉じる" help\:"使い方"))' \
+    '1:subcommand:((union\:"union ブランチ・union PR を作り PR の向き先を付け替える" parge\:"PR の向き先を戻して union PR を閉じる" help\:"使い方"))' \
     '*::argument:_default'
 }
 (( $+functions[compdef] )) && compdef _gh_union gh-union

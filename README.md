@@ -68,21 +68,21 @@ Requirements
 `zsh/gh.zsh` が PATH に足すので、`install.sh zsh` のあとはどこからでも呼べます。
 
 ### gh-union
-  複数の Pull Request を epic ブランチ / epic PR の下にまとめる。
-  元の PR は閉じずに向き先（base）を epic ブランチへ付け替えるので、各 PR を epic へマージしていき、最後に epic PR を base へマージする
+  複数の Pull Request を union ブランチ / union PR の下にまとめる。
+  元の PR は閉じずに向き先（base）を union ブランチへ付け替えるので、各 PR を union へマージしていき、最後に union PR を base へマージする
 
 ```sh
 gh-union union --dry-run 91 94 95   # 何をするかだけ表示する
-gh-union union 91 94 95             # epic/91-94-95 と epic PR「すべてのPRs #91 #94 #95」を作り、3 本の向き先を付け替える
+gh-union union 91 94 95             # union/91-94-95 と union PR「すべてのPRs #91 #94 #95」を作り、3 本の向き先を付け替える
 gh-union union -t "#93 まとめ" 91 94  # タイトルを指定する
-gh-union parge 96                   # 元に戻す（向き先を戻し、epic PR を閉じて epic ブランチを消す）
+gh-union parge 96                   # 元に戻す（向き先を戻し、union PR を閉じて union ブランチを消す）
 ```
 
-- epic ブランチは base の上に空コミットを 1 つ置いて作る（GitHub は差分の無い PR を作れないため）。今のチェックアウトには触らない
-- 元の向き先は epic PR の本文に `<!-- gh-union: main 91:main 94:main -->` として残し、`parge` はそれを読んで戻す（手元に状態を持たない）
-- 向き先が base 以外の PR（積み重ねた PR）は付け替えない。土台の PR が epic にマージされると GitHub が付け替える
-- 元の PR が閉じる issue（`Closes #N`）は epic PR の本文に引き継ぐ
-- `parge` は epic へマージ済みの PR があると止まる（epic ブランチを消すとその変更が base に届かないため。`-f` で続行）
+- union ブランチは base の上に空コミットを 1 つ置いて作る（GitHub は差分の無い PR を作れないため）。今のチェックアウトには触らない
+- 元の向き先は union PR の本文に `<!-- gh-union: main 91:main 94:main -->` として残し、`parge` はそれを読んで戻す（手元に状態を持たない）
+- 向き先が base 以外の PR（積み重ねた PR）は付け替えない。土台の PR が union にマージされると GitHub が付け替える
+- 元の PR が閉じる issue（`Closes #N`）は union PR の本文に引き継ぐ
+- `parge` は union へマージ済みの PR があると止まる（union ブランチを消すとその変更が base に届かないため。`-f` で続行）
 - オプションは `gh-union help`
 
 ## vim/

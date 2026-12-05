@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# gh-union: 複数の Pull Request を epic ブランチ / epic PR の下にまとめる。
+# gh-union: 複数の Pull Request を union ブランチ / union PR の下にまとめる。
 #
-#   gh-union union [options] PR...   epic ブランチと epic PR を作り、元の PR の向き先（base）を epic ブランチへ付け替える
-#   gh-union parge [options] EPIC_PR
-#                                    union の逆。元の PR の向き先を元に戻し、epic PR を閉じて epic ブランチを消す
+#   gh-union union [options] PR...   union ブランチと union PR を作り、元の PR の向き先（base）を union ブランチへ付け替える
+#   gh-union parge [options] UNION_PR
+#                                    union の逆。元の PR の向き先を元に戻し、union PR を閉じて union ブランチを消す
 #
-# 元の PR は閉じない。各 PR を epic ブランチへ順にマージしていき、最後に epic PR を base へマージする。
-# 元の向き先は epic PR の本文に `<!-- gh-union: main 91:main 94:main -->` の形で書き込み、
+# 元の PR は閉じない。各 PR を union ブランチへ順にマージしていき、最後に union PR を base へマージする。
+# 元の向き先は union PR の本文に `<!-- gh-union: main 91:main 94:main -->` の形で書き込み、
 # parge はそれを読んで戻す（ローカルに状態を持たない）。
 #
 # 必要なもの: git / gh（ログイン済み）。カレントディレクトリが対象リポジトリの中であること。
@@ -20,28 +20,28 @@ usage() {
   cat <<USAGE
 使い方:
   $PROG union [options] PR...
-      base から epic ブランチを切って epic PR（epic → base）を出し、
-      指定した PR の向き先（base）を epic ブランチへ付け替える。元の PR は閉じない。
-      元の向き先は epic PR の本文に記録する（parge で戻すため）。
-      あとは各 PR を epic ブランチへマージしていき、最後に epic PR を base へマージする。
-      元の PR が閉じる issue は epic PR の本文に Closes で引き継ぐ。
+      base から union ブランチを切って union PR（union → base）を出し、
+      指定した PR の向き先（base）を union ブランチへ付け替える。元の PR は閉じない。
+      元の向き先は union PR の本文に記録する（parge で戻すため）。
+      あとは各 PR を union ブランチへマージしていき、最後に union PR を base へマージする。
+      元の PR が閉じる issue は union PR の本文に Closes で引き継ぐ。
 
-      -b, --base BRANCH     epic PR のマージ先（既定: リポジトリの既定ブランチ）
-      -B, --branch NAME     epic ブランチ名（既定: epic/<PR番号を - でつないだもの>）
-      -t, --title TITLE     epic PR のタイトル（既定: すべてのPRs #91 #94 ...）
-      -d, --draft           epic PR を draft で出す
+      -b, --base BRANCH     union PR のマージ先（既定: リポジトリの既定ブランチ）
+      -B, --branch NAME     union ブランチ名（既定: union/<PR番号を - でつないだもの>）
+      -t, --title TITLE     union PR のタイトル（既定: すべてのPRs #91 #94 ...）
+      -d, --draft           union PR を draft で出す
       -n, --dry-run         何をするかだけ表示する（push も PR 作成も付け替えもしない）
 
       向き先が base 以外の PR（別の PR に積み重ねた PR）は付け替えない。
-      土台の PR が epic にマージされると GitHub が向き先を epic へ付け替える。
+      土台の PR が union にマージされると GitHub が向き先を union へ付け替える。
 
-  $PROG parge [options] EPIC_PR
-      union の逆操作。記録した元の向き先へ PR を戻し、epic PR を閉じて epic ブランチを消す。
-      epic PR がマージ済みなら何もしない。epic ブランチへマージ済みの PR があるときも
-      止まる（epic ブランチを消すとその変更が base に届かなくなるため。-f で続行）。
+  $PROG parge [options] UNION_PR
+      union の逆操作。記録した元の向き先へ PR を戻し、union PR を閉じて union ブランチを消す。
+      union PR がマージ済みなら何もしない。union ブランチへマージ済みの PR があるときも
+      止まる（union ブランチを消すとその変更が base に届かなくなるため。-f で続行）。
 
-      -k, --keep-branch     epic ブランチを消さずに残す
-      -f, --force           epic へマージ済みの PR があっても続行する
+      -k, --keep-branch     union ブランチを消さずに残す
+      -f, --force           union へマージ済みの PR があっても続行する
 
   $PROG help
 USAGE
@@ -65,7 +65,7 @@ is_number() {
   [[ $1 =~ ^[0-9]+$ ]]
 }
 
-# epic PR の本文から記録を取り出す（「base N:元の向き先 ...」の 1 行）
+# union PR の本文から記録を取り出す（「base N:元の向き先 ...」の 1 行）
 marker_of() {
   local body=$1
   local line
@@ -100,7 +100,7 @@ cmd_union() {
 
   require_repo
   [[ -n $base ]] || base=$(gh repo view --json defaultBranchRef --jq .defaultBranchRef.name)
-  [[ -n $branch ]] || branch="epic/$(IFS=-; echo "${prs[*]}")"
+  [[ -n $branch ]] || branch="union/$(IFS=-; echo "${prs[*]}")"
   [[ -n $title ]] || title="すべてのPRs ${prs[*]/#/#}"
 
   # 元の PR の情報を集める（開いていない PR は混ぜない）
@@ -129,17 +129,17 @@ cmd_union() {
   fi
 
   if ((dry_run)); then
-    info "dry-run: origin/$base から $branch を切り、epic PR「$title」（$branch → $base）を出し、${retarget[*]/#/#} の向き先を $branch へ付け替えます。何もしていません"
+    info "dry-run: origin/$base から $branch を切り、union PR「$title」（$branch → $base）を出し、${retarget[*]/#/#} の向き先を $branch へ付け替えます。何もしていません"
     return 0
   fi
 
-  # GitHub は差分の無い PR を作れないので、base の上に空コミットを 1 つ置いて epic ブランチにする。
+  # GitHub は差分の無い PR を作れないので、base の上に空コミットを 1 つ置いて union ブランチにする。
   # commit-tree で作るので、今のチェックアウトや未コミットの変更には触らない
   info "origin/$base を取得しています"
   git fetch --quiet origin "$base"
   local head commit
   head=$(git rev-parse FETCH_HEAD)
-  commit=$(git commit-tree "$head^{tree}" -p "$head" -m "epic: ${prs[*]/#/#} をまとめる（$PROG union）")
+  commit=$(git commit-tree "$head^{tree}" -p "$head" -m "union: ${prs[*]/#/#} をまとめる（$PROG union）")
   info "$branch を push しています"
   git push --quiet origin "$commit:refs/heads/$branch"
 
@@ -153,7 +153,7 @@ cmd_union() {
       idx=$((idx + 1))
     done
     echo
-    echo "この PR は \`$PROG union\` で作った epic PR です。上の PR は向き先を \`$branch\` に付け替えてあります。"
+    echo "この PR は \`$PROG union\` で作った union PR です。上の PR は向き先を \`$branch\` に付け替えてあります。"
     echo "上の PR を \`$branch\` へマージし終えたら、この PR を \`$base\` へマージしてください。"
     echo "元に戻すには \`$PROG parge <この PR の番号>\`。"
     if ((${#issues[@]} > 0)); then
@@ -174,19 +174,19 @@ cmd_union() {
 
   local create_args=(--base "$base" --head "$branch" --title "$title" --body "$body")
   ((draft)) && create_args+=(--draft)
-  local url epic
+  local url union
   if ! url=$(gh pr create "${create_args[@]}"); then
     git push --quiet origin --delete "$branch" || true
-    die "epic PR を作れませんでした（$branch は消しました。元の PR には触っていません）"
+    die "union PR を作れませんでした（$branch は消しました。元の PR には触っていません）"
   fi
   echo "$url"
-  epic=${url##*/}
-  is_number "$epic" || die "epic PR の番号を読み取れませんでした: $url（元の PR の向き先は変えていません）"
+  union=${url##*/}
+  is_number "$union" || die "union PR の番号を読み取れませんでした: $url（元の PR の向き先は変えていません）"
 
   local failed=()
   for pr in "${retarget[@]}"; do
     if gh pr edit "$pr" --base "$branch" >/dev/null &&
-      gh pr comment "$pr" --body "向き先を \`$branch\` に付け替えました（epic PR #$epic、$PROG union）。戻すには \`$PROG parge $epic\`" >/dev/null; then
+      gh pr comment "$pr" --body "向き先を \`$branch\` に付け替えました（union PR #$union、$PROG union）。戻すには \`$PROG parge $union\`" >/dev/null; then
       info "#$pr の向き先を $branch にしました"
     else
       failed+=("$pr")
@@ -196,40 +196,40 @@ cmd_union() {
 }
 
 cmd_parge() {
-  local keep_branch=0 force=0 epic=''
+  local keep_branch=0 force=0 union=''
   while (($# > 0)); do
     case $1 in
     -k | --keep-branch) keep_branch=1; shift ;;
     -f | --force) force=1; shift ;;
     -h | --help) usage; exit 0 ;;
     -*) die "知らないオプションです: $1" ;;
-    *) epic=${1#\#}; shift ;;
+    *) union=${1#\#}; shift ;;
     esac
   done
-  [[ -n $epic ]] || die "epic PR の番号を指定してください"
-  is_number "$epic" || die "PR 番号ではありません: $epic"
+  [[ -n $union ]] || die "union PR の番号を指定してください"
+  is_number "$union" || die "PR 番号ではありません: $union"
   require_repo
 
   local state body record branch
-  state=$(gh pr view "$epic" --json state --jq .state) || die "#$epic を読めません"
-  [[ $state != MERGED ]] || die "#$epic はマージ済みなので戻せません"
-  body=$(gh pr view "$epic" --json body --jq .body)
-  branch=$(gh pr view "$epic" --json headRefName --jq .headRefName)
-  record=$(marker_of "$body") || die "#$epic は $PROG で作った PR ではありません（本文に記録がありません）"
+  state=$(gh pr view "$union" --json state --jq .state) || die "#$union を読めません"
+  [[ $state != MERGED ]] || die "#$union はマージ済みなので戻せません"
+  body=$(gh pr view "$union" --json body --jq .body)
+  branch=$(gh pr view "$union" --json headRefName --jq .headRefName)
+  record=$(marker_of "$body") || die "#$union は $PROG で作った PR ではありません（本文に記録がありません）"
 
   local entries=() entry pr orig pr_state pr_base merged=()
   read -r -a entries <<<"$record"
-  # 先頭は epic PR の base。残りが「PR:元の向き先」
+  # 先頭は union PR の base。残りが「PR:元の向き先」
   for entry in "${entries[@]:1}"; do
     pr=${entry%%:*}
     pr_state=$(gh pr view "$pr" --json state --jq .state)
     [[ $pr_state == MERGED ]] && merged+=("$pr")
   done
   if ((${#merged[@]} > 0 && !force)); then
-    die "${merged[*]/#/#} は $branch へマージ済みです。epic ブランチを消すとその変更は base に届きません（続けるなら -f）"
+    die "${merged[*]/#/#} は $branch へマージ済みです。union ブランチを消すとその変更は base に届きません（続けるなら -f）"
   fi
 
-  # 先に PR の向き先を戻す（epic ブランチを先に消すと、そこを向いた PR を GitHub が閉じてしまうため）
+  # 先に PR の向き先を戻す（union ブランチを先に消すと、そこを向いた PR を GitHub が閉じてしまうため）
   local failed=()
   for entry in "${entries[@]:1}"; do
     pr=${entry%%:*}
@@ -241,20 +241,20 @@ cmd_parge() {
     elif [[ $pr_base != "$branch" ]]; then
       info "#$pr の向き先は既に $pr_base です（そのままにします）"
     elif gh pr edit "$pr" --base "$orig" >/dev/null &&
-      gh pr comment "$pr" --body "向き先を \`$orig\` に戻しました（epic PR #$epic を解きました、$PROG parge）" >/dev/null; then
+      gh pr comment "$pr" --body "向き先を \`$orig\` に戻しました（union PR #$union を解きました、$PROG parge）" >/dev/null; then
       info "#$pr の向き先を $orig に戻しました"
     else
       failed+=("$pr")
     fi
   done
-  ((${#failed[@]} == 0)) || die "戻せなかった PR があります: ${failed[*]/#/#}。#$epic と $branch は残します"
+  ((${#failed[@]} == 0)) || die "戻せなかった PR があります: ${failed[*]/#/#}。#$union と $branch は残します"
 
   if [[ $state == OPEN ]]; then
     local close_args=(--comment "元の向き先に戻しました（$PROG parge）")
     ((keep_branch)) || close_args+=(--delete-branch)
-    gh pr close "$epic" "${close_args[@]}"
+    gh pr close "$union" "${close_args[@]}"
   else
-    info "#$epic は既に閉じています"
+    info "#$union は既に閉じています"
     ((keep_branch)) || git push --quiet origin --delete "$branch" 2>/dev/null || true
   fi
 }
