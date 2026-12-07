@@ -8,7 +8,8 @@
 #   gh-union parge [options] UNION_PR
 #                                    union の逆。元の PR の向き先を元に戻し、union PR を閉じて union ブランチを消す
 #
-# 元の PR は閉じない。各 PR を union ブランチへ順にマージしていき、最後に union PR を base へマージする。
+# union は元の PR の今の中身を union ブランチへ入れる（元の PR は GitHub がマージ済みとして閉じる）。
+# 元の PR を直したら sync で取り込み直し、最後に union PR を base へマージする。
 # 元の向き先は union PR の本文に `<!-- gh-union: main 91:main 94:main -->` の形で書き込み、
 # parge はそれを読んで戻す（ローカルに状態を持たない）。
 #
@@ -24,16 +25,17 @@ usage() {
 使い方:
   $PROG union [options] PR...
       base から union ブランチを切って union PR（union → base）を出し、
-      指定した PR の向き先（base）を union ブランチへ付け替える。元の PR は閉じない。
+      指定した PR の向き先（base）を union ブランチへ付け替え、その PR の今の中身を union ブランチへ入れる。
+      取り込んだ元の PR は、GitHub がマージ済みとして自動で閉じる。競合したら何も作らずに止まる。
       元の向き先は union PR の本文に記録する（parge で戻すため）。
-      あとは各 PR を union ブランチへマージしていき、最後に union PR を base へマージする。
+      元の PR をあとで直したら sync で取り込み直し、最後に union PR を base へマージする。
       元の PR が閉じる issue は union PR の本文に Closes で引き継ぐ。
 
       -b, --base BRANCH     union PR のマージ先（既定: リポジトリの既定ブランチ）
       -B, --branch NAME     union ブランチ名（既定: union/<PR番号を - でつないだもの>）
       -t, --title TITLE     union PR のタイトル（既定: すべてのPRs #91 #94 ...）
       -d, --draft           union PR を draft で出す
-      -n, --dry-run         何をするかだけ表示する（push も PR 作成も付け替えもしない）
+      -n, --dry-run         手元でマージできるかを確かめ、何をするかだけ表示する（push も PR 作成も付け替えもしない）
 
       向き先が base 以外の PR（別の PR に積み重ねた PR）は付け替えない。
       土台の PR が union にマージされると GitHub が向き先を union へ付け替える。
@@ -145,18 +147,26 @@ cmd_union() {
     die "origin にブランチ $branch が既にあります（-B で別の名前を指定してください）"
   fi
 
-  if ((dry_run)); then
-    info "dry-run: origin/$base から $branch を切り、union PR「$title」（$branch → $base）を出し、${retarget[*]/#/#} の向き先を $branch へ付け替えます。何もしていません"
-    return 0
-  fi
-
-  # GitHub は差分の無い PR を作れないので、base の上に空コミットを 1 つ置いて union ブランチにする。
+  # base の上に空コミットを 1 つ置いて union ブランチの土台にする（PR を作る時点で必ず差分があるように）。
   # commit-tree で作るので、今のチェックアウトや未コミットの変更には触らない
   info "origin/$base を取得しています"
   git fetch --quiet origin "$base"
   local head commit
   head=$(git rev-parse FETCH_HEAD)
   commit=$(git commit-tree "$head^{tree}" -p "$head" -m "union: ${prs[*]/#/#} をまとめる（$PROG union）")
+
+  # 付け替える PR の今の中身を、一時的な worktree で土台の上へ先にマージしておく。
+  # 競合したらここで止まるので、空の union PR は残らない
+  open_worktree "$commit"
+  merge_prs "$SYNC_WORKTREE" "$branch" "${retarget[@]}"
+  local filled
+  filled=$(git -C "$SYNC_WORKTREE" rev-parse HEAD)
+
+  if ((dry_run)); then
+    info "dry-run: origin/$base から $branch を切って ${MERGED_PRS[*]/#/#} を競合なく取り込めます。union PR「${title}」（$branch → ${base}）を出し、${retarget[*]/#/#} の向き先を $branch へ付け替えます。何も push していません"
+    return 0
+  fi
+
   info "$branch を push しています"
   git push --quiet origin "$commit:refs/heads/$branch"
 
@@ -198,19 +208,28 @@ cmd_union() {
   fi
   echo "$url"
   union=${url##*/}
-  is_number "$union" || die "union PR の番号を読み取れませんでした: $url（元の PR の向き先は変えていません）"
+  is_number "$union" || die "union PR の番号を読み取れませんでした: ${url}（元の PR の向き先は変えていません）"
 
   local failed=()
   for pr in "${retarget[@]}"; do
     if gh pr edit "$pr" --base "$branch" >/dev/null &&
-      gh pr comment "$pr" --body "向き先を \`$branch\` に付け替えました（union PR #$union、$PROG union）。戻すには \`$PROG parge $union\`" >/dev/null; then
+      gh pr comment "$pr" --body "向き先を \`$branch\` に付け替えました（union PR #${union}、$PROG union）。戻すには \`$PROG parge $union\`" >/dev/null; then
       info "#$pr の向き先を $branch にしました"
     else
       failed+=("$pr")
     fi
   done
-  ((${#failed[@]} == 0)) || die "付け替えられなかった PR があります: ${failed[*]/#/#}"
-  info "警告: #$union にはまだ元の PR の中身が入っていません。\`$PROG sync $union\` で取り込んでください"
+  ((${#failed[@]} == 0)) || die "付け替えられなかった PR があります: ${failed[*]/#/#}（中身はまだ入れていません。\`$PROG sync $union\` で取り込めます）"
+
+  # 付け替えたあとに中身を入れる（取得した土台の上に積んだので早送りで済む）
+  if [[ $filled != "$commit" ]]; then
+    info "$branch に ${MERGED_PRS[*]/#/#} の中身を push しています"
+    git -C "$SYNC_WORKTREE" push --quiet origin "HEAD:refs/heads/$branch" ||
+      die "$branch に中身を push できませんでした。\`$PROG sync $union\` で取り込んでください"
+    info "#$union に ${MERGED_PRS[*]/#/#} の中身を入れました"
+  else
+    info "取り込む中身はありませんでした（元の PR の中身は既に $base に入っています）"
+  fi
 }
 
 SYNC_TMP=''
@@ -219,6 +238,45 @@ cleanup_worktree() {
   [[ -n $SYNC_WORKTREE ]] && git worktree remove --force "$SYNC_WORKTREE" >/dev/null 2>&1
   [[ -n $SYNC_TMP ]] && rm -rf "$SYNC_TMP"
   return 0
+}
+
+# 作業中のチェックアウトを崩さないよう、START を出した一時的な worktree を SYNC_WORKTREE に作る。
+# trap はスクリプトの終わりに走るので、関数のローカル変数ではなくグローバルに置く
+open_worktree() {
+  SYNC_TMP=$(mktemp -d "${TMPDIR:-/tmp}/gh-union.XXXXXX")
+  SYNC_WORKTREE="$SYNC_TMP/wt"
+  trap cleanup_worktree EXIT
+  git worktree add --quiet --detach "$SYNC_WORKTREE" "$1"
+}
+
+# WORKTREE の HEAD に、指定した PR の今の中身を順にマージする。取り込んだ PR を MERGED_PRS に入れる。
+# 競合したら何も push せずに止まる
+MERGED_PRS=()
+merge_prs() {
+  local worktree=$1 branch=$2
+  shift 2
+  local pr pr_state pr_title
+  MERGED_PRS=()
+  for pr in "$@"; do
+    pr_state=$(gh pr view "$pr" --json state --jq .state)
+    if [[ $pr_state == CLOSED ]]; then
+      info "#$pr はマージされずに閉じているので取り込みません"
+      continue
+    fi
+    pr_title=$(gh pr view "$pr" --json title --jq .title)
+    # refs/pull/N/head ならフォークからの PR でも、閉じた後でも取れる
+    git -C "$worktree" fetch --quiet origin "refs/pull/$pr/head"
+    if git -C "$worktree" merge-base --is-ancestor FETCH_HEAD HEAD; then
+      info "#$pr は取り込み済みです"
+      continue
+    fi
+    info "#$pr を取り込んでいます: $pr_title"
+    if ! git -C "$worktree" merge --quiet --no-edit -m "Merge #$pr: ${pr_title}（${PROG}）" FETCH_HEAD; then
+      git -C "$worktree" merge --abort >/dev/null 2>&1 || true
+      die "#$pr を取り込めませんでした（競合）。#$pr 側で $branch との競合を解消してから再実行してください。何も push していません"
+    fi
+    MERGED_PRS+=("$pr")
+  done
 }
 
 cmd_sync() {
@@ -247,50 +305,26 @@ cmd_sync() {
   read -r -a entries <<<"$record"
   base=${entries[0]}
 
-  # 作業中のチェックアウトを崩さないよう、一時的な worktree の中でマージする
-  # trap はスクリプトの終わりに走るので、関数のローカル変数ではなくグローバルに置く
-  SYNC_TMP=$(mktemp -d "${TMPDIR:-/tmp}/gh-union.XXXXXX")
-  SYNC_WORKTREE="$SYNC_TMP/wt"
-  trap cleanup_worktree EXIT
-  local worktree=$SYNC_WORKTREE
-
   info "origin/$branch を取得しています"
   git fetch --quiet origin "$branch"
   local start
   start=$(git rev-parse FETCH_HEAD)
-  git worktree add --quiet --detach "$worktree" "$start"
+  open_worktree "$start"
+  local worktree=$SYNC_WORKTREE
 
   if ((update_base)); then
     info "origin/$base を取り込んでいます"
     git -C "$worktree" fetch --quiet origin "$base"
-    if ! git -C "$worktree" merge --quiet --no-edit -m "Merge $base into $branch（$PROG sync）" FETCH_HEAD; then
+    if ! git -C "$worktree" merge --quiet --no-edit -m "Merge $base into ${branch}（$PROG sync）" FETCH_HEAD; then
       git -C "$worktree" merge --abort >/dev/null 2>&1 || true
       die "$base を取り込めませんでした（競合）。何も push していません"
     fi
   fi
 
-  local entry pr pr_state pr_title merged_any=()
-  for entry in "${entries[@]:1}"; do
-    pr=${entry%%:*}
-    pr_state=$(gh pr view "$pr" --json state --jq .state)
-    if [[ $pr_state == CLOSED ]]; then
-      info "#$pr はマージされずに閉じているので取り込みません"
-      continue
-    fi
-    pr_title=$(gh pr view "$pr" --json title --jq .title)
-    # refs/pull/N/head ならフォークからの PR でも、閉じた後でも取れる
-    git -C "$worktree" fetch --quiet origin "refs/pull/$pr/head"
-    if git -C "$worktree" merge-base --is-ancestor FETCH_HEAD HEAD; then
-      info "#$pr は取り込み済みです"
-      continue
-    fi
-    info "#$pr を取り込んでいます: $pr_title"
-    if ! git -C "$worktree" merge --quiet --no-edit -m "Merge #$pr: $pr_title（$PROG sync）" FETCH_HEAD; then
-      git -C "$worktree" merge --abort >/dev/null 2>&1 || true
-      die "#$pr を取り込めませんでした（競合）。#$pr 側で $branch との競合を解消してから再実行してください。何も push していません"
-    fi
-    merged_any+=("$pr")
-  done
+  local entry prs=()
+  for entry in "${entries[@]:1}"; do prs+=("${entry%%:*}"); done
+  merge_prs "$worktree" "$branch" "${prs[@]}"
+  local merged_any=("${MERGED_PRS[@]}")
 
   local now
   now=$(git -C "$worktree" rev-parse HEAD)
@@ -344,7 +378,7 @@ warn_unsynced() {
     git merge-base --is-ancestor "$head" "$tip" || stale+=("$pr")
   done
   if ((${#stale[@]} > 0)); then
-    info "警告: ${stale[*]/#/#} の今の中身が #$union（$branch）に入っていません。\`$PROG sync $union\` を実行してください"
+    info "警告: ${stale[*]/#/#} の今の中身が #${union}（${branch}）に入っていません。\`$PROG sync $union\` を実行してください"
     return 1
   fi
   info "#$union は sync 済みです（元の PR の今の中身はすべて $branch に入っています）"
@@ -423,7 +457,7 @@ main() {
   status) cmd_status "$@" ;;
   parge) cmd_parge "$@" ;;
   help | -h | --help) usage ;;
-  *) die "知らないサブコマンドです: $sub（$PROG help を参照）" ;;
+  *) die "知らないサブコマンドです: ${sub}（$PROG help を参照）" ;;
   esac
 }
 
